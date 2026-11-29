@@ -1,5 +1,6 @@
 'use client';
 import { BookingStatus, PaymentStatus, TicketStatus, } from '@prisma/client';
+import QRCode from 'qrcode';
 import { FormEvent, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createPortal } from 'react-dom';
@@ -21,6 +22,7 @@ type BookingCombo = {
     combo: {
         id: string;
         name: string;
+        description?: string | null;
     };
 };
 type BookingItem = {
@@ -31,6 +33,7 @@ type BookingItem = {
     customerPhone: string;
     status: BookingStatus;
     paymentStatus: PaymentStatus;
+    paymentMethod: string;
     totalPrice: number;
     refundedAmount: number;
     createdAt: string;
@@ -39,10 +42,13 @@ type BookingItem = {
         movie: {
             title: string;
         };
+        format: string;
+        language: string;
         hall: {
             name: string;
             cinema: {
                 name: string;
+                address: string;
             };
         };
     };
@@ -53,10 +59,37 @@ type DialogMode = 'view' | 'print';
 function formatMoney(value: number) {
     return `${value.toLocaleString('vi-VN')} đ`;
 }
+function escapeHtml(value: string) {
+    return value.replace(/[&<>'"]/g, (character) => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        "'": '&#39;',
+        '"': '&quot;',
+    })[character] ?? character);
+}
 function getPrintErrorMessage(error: unknown) {
-    if (error instanceof Error && error.message === 'PRINT_WINDOW_BLOCKED')
-        return 'Trình duyệt đã chặn cửa sổ in. Hãy cho phép cửa sổ bật lên rồi thử lại.';
-    return 'Không thể mở trang in vé. Vui lòng thử lại.';
+    if (error instanceof Error && error.message === 'NO_PRINTABLE_ITEMS')
+        return 'Đơn này không còn vé hoặc combo hiệu lực để in.';
+    return 'Không thể tạo bản in vé. Vui lòng thử lại.';
+}
+function getPaymentMethodLabel(method: string) {
+    switch (method) {
+        case 'CASH':
+            return 'Thanh toán tại quầy';
+        case 'VNPAY':
+            return 'VNPay';
+        case 'MOMO':
+            return 'MoMo';
+        case 'ZALOPAY':
+            return 'ZaloPay';
+        case 'BANKING':
+            return 'Chuyển khoản ngân hàng';
+        case 'SEPAY':
+            return 'SePay Sandbox';
+        default:
+            return method;
+    }
 }
 function getBookingStatusLabel(status: BookingStatus) {
     switch (status) {
@@ -106,20 +139,147 @@ function getPaymentStatusClass(status: PaymentStatus) {
             return 'border-amber-400/30 bg-amber-500/10 text-amber-200';
     }
 }
-function openTicketPrintPage(booking: BookingItem, options?: {
+function getTicketPaymentStatusDisplay(status: PaymentStatus) {
+    switch (status) {
+        case PaymentStatus.UNPAID:
+            return { label: 'Chưa thanh toán', className: 'bg-amber-500/10 text-amber-300' };
+        case PaymentStatus.PARTIALLY_REFUNDED:
+            return { label: 'Đã thanh toán một phần hoàn tiền', className: 'bg-orange-500/10 text-orange-300' };
+        case PaymentStatus.REFUNDED:
+            return { label: 'Đã hoàn tiền', className: 'bg-purple-500/10 text-purple-300' };
+        default:
+            return { label: 'Đã thanh toán', className: 'bg-emerald-500/10 text-emerald-300' };
+    }
+}
+async function printTicketPageMarkup(booking: BookingItem, options?: {
     seatCode?: string;
     comboId?: string;
-}): Promise<void> {
-    const params = new URLSearchParams({ print: '1' });
-    if (options?.seatCode)
-        params.set('seat', options.seatCode);
-    if (options?.comboId)
-        params.set('combo', options.comboId);
-    const printWindow = window.open(`/ve/${encodeURIComponent(booking.id)}?${params.toString()}`, '_blank');
-    if (!printWindow)
-        return Promise.reject(new Error('PRINT_WINDOW_BLOCKED'));
-    printWindow.opener = null;
-    return Promise.resolve();
+}) {
+    const ticketsToPrint = options?.seatCode
+        ? booking.tickets.filter((ticket) => ticket.seatCode === options.seatCode && ticket.status === TicketStatus.ACTIVE)
+        : options?.comboId
+            ? []
+            : booking.tickets.filter((ticket) => ticket.status === TicketStatus.ACTIVE);
+    const combos = booking.combos ?? [];
+    const combosToPrint = options?.comboId
+        ? combos.filter((combo) => combo.id === options.comboId && combo.status === TicketStatus.ACTIVE)
+        : options?.seatCode
+            ? []
+            : combos.filter((combo) => combo.status === TicketStatus.ACTIVE);
+    if (ticketsToPrint.length === 0 && combosToPrint.length === 0)
+        throw new Error('NO_PRINTABLE_ITEMS');
+    const showtimeDate = new Date(booking.showtime.startTime);
+    const ticketMarkup = await Promise.all(ticketsToPrint.map(async (ticket) => {
+        const qrValue = ticket.qrCode ?? `${booking.bookingCode}-${ticket.id}-${ticket.seatCode}`;
+        const ticketPaymentStatus = getTicketPaymentStatusDisplay(booking.paymentStatus);
+        const qrImage = await QRCode.toDataURL(qrValue, {
+            width: 220,
+            margin: 2,
+            color: { dark: '#000000', light: '#ffffff' },
+        });
+        return `<section data-ticket-status="ACTIVE" class="ticket-item overflow-hidden rounded-[32px] border shadow-2xl print:rounded-2xl print:shadow-none border-white/10 bg-slate-900">
+  <div class="border-b p-6 sm:p-8 border-white/10 bg-gradient-to-r from-sky-500/20 via-slate-900 to-purple-500/20 print:border-slate-300 print:bg-white">
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <div>
+        <p class="text-sm uppercase tracking-[0.35em] text-sky-300 print:text-slate-500">Vé điện tử</p>
+        <h2 class="mt-2 text-3xl font-bold sm:text-4xl text-white print:text-black">${escapeHtml(booking.showtime.movie.title)}</h2>
+        <p class="mt-2 text-sm text-slate-400 print:text-slate-600">Mã đơn: ${escapeHtml(booking.bookingCode)}</p>
+        <p class="mt-1 text-sm font-semibold text-sky-300 print:text-black">Vé ${booking.tickets.findIndex((entry) => entry.id === ticket.id) + 1}/${booking.tickets.length}</p>
+      </div>
+      <div class="text-right">
+        <div class="inline-flex rounded-full px-4 py-2 text-sm font-semibold ${getBookingStatusClass(booking.status)} print:border print:border-slate-300 print:bg-white print:text-black">${getBookingStatusLabel(booking.status)}</div>
+        <div class="mt-2 inline-flex rounded-full px-4 py-2 text-sm font-semibold ${ticketPaymentStatus.className} print:border print:border-slate-300 print:bg-white print:text-black">${ticketPaymentStatus.label}</div>
+        <div class="mt-2 inline-flex rounded-full px-4 py-2 text-sm font-semibold bg-emerald-500/10 text-emerald-300 print:border print:border-slate-300 print:bg-white print:text-black">Còn hiệu lực</div>
+      </div>
+    </div>
+  </div>
+  <div class="grid gap-8 p-6 sm:p-8 lg:grid-cols-[1fr_220px] print:grid-cols-[1fr_220px]">
+    <div class="space-y-6">
+      <div><p class="text-xs uppercase tracking-wider text-slate-500">Rạp chiếu</p><p class="mt-1 text-lg font-semibold text-white print:text-black">${escapeHtml(booking.showtime.hall.cinema.name)}</p><p class="mt-1 text-sm text-slate-400 print:text-slate-600">${escapeHtml(booking.showtime.hall.cinema.address)}</p></div>
+      <div><p class="text-xs uppercase tracking-wider text-slate-500">Phòng chiếu</p><p class="mt-1 text-lg font-semibold text-white print:text-black">${escapeHtml(booking.showtime.hall.name)}</p></div>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div><p class="text-xs uppercase tracking-wider text-slate-500">Ngày chiếu</p><p class="mt-1 font-semibold text-white print:text-black">${showtimeDate.toLocaleDateString('vi-VN')}</p></div>
+        <div><p class="text-xs uppercase tracking-wider text-slate-500">Giờ chiếu</p><p class="mt-1 font-semibold text-white print:text-black">${showtimeDate.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}</p></div>
+      </div>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div><p class="text-xs uppercase tracking-wider text-slate-500">Định dạng</p><p class="mt-1 font-semibold text-white print:text-black">${escapeHtml(booking.showtime.format)}</p></div>
+        <div><p class="text-xs uppercase tracking-wider text-slate-500">Ngôn ngữ</p><p class="mt-1 font-semibold text-white print:text-black">${escapeHtml(booking.showtime.language)}</p></div>
+      </div>
+      <div><p class="text-xs uppercase tracking-wider text-slate-500">Khách hàng</p><p class="mt-1 font-semibold text-white print:text-black">${escapeHtml(booking.customerName)}</p>${booking.customerEmail ? `<p class="mt-1 text-sm text-slate-400 print:text-slate-600">${escapeHtml(booking.customerEmail)}</p>` : ''}${booking.customerPhone ? `<p class="mt-1 text-sm text-slate-400 print:text-slate-600">${escapeHtml(booking.customerPhone)}</p>` : ''}</div>
+      <div><p class="text-xs uppercase tracking-wider text-slate-500">Ghế</p><div class="mt-2"><span class="inline-flex rounded-xl px-5 py-3 text-xl font-bold print:border print:border-slate-300 print:bg-white print:text-black bg-sky-500/10 text-sky-300">${escapeHtml(ticket.seatCode)}</span></div></div>
+      <div><p class="text-xs uppercase tracking-wider text-slate-500">Giá vé</p><p class="mt-1 text-xl font-bold print:text-black text-white">${formatMoney(ticket.price)}</p></div>
+      <div><p class="text-xs uppercase tracking-wider text-slate-500">Phương thức thanh toán</p><p class="mt-1 font-semibold text-white print:text-black">${escapeHtml(getPaymentMethodLabel(booking.paymentMethod))}</p></div>
+    </div>
+    <div class="flex flex-col items-center">
+      <div class="rounded-[28px] border border-white/10 bg-white/5 p-4 print:border-slate-300 print:bg-white"><div class="rounded-2xl bg-white p-3"><img src="${qrImage}" alt="Mã QR ${escapeHtml(ticket.seatCode)}" width="180" height="180" class="h-[180px] w-[180px]"></div></div>
+      <p class="mt-3 text-center text-xs text-slate-500 print:text-slate-600">QR của ghế ${escapeHtml(ticket.seatCode)}</p>
+      <p class="mt-2 break-all text-center font-mono text-xs text-slate-500 print:text-slate-600">${escapeHtml(ticket.id)}</p>
+    </div>
+  </div>
+  <div class="border-t p-6 text-center text-xs print:border-slate-300 border-white/10 text-slate-500 print:text-slate-600">Vui lòng xuất trình vé điện tử hoặc mã QR khi vào phòng chiếu.</div>
+</section>`;
+    }));
+    const comboMarkup = await Promise.all(combosToPrint.map(async (combo) => {
+        const qrImage = combo.qrCode
+            ? await QRCode.toDataURL(combo.qrCode, {
+                width: 220,
+                margin: 2,
+                color: { dark: '#000000', light: '#ffffff' },
+            })
+            : '';
+        const lineTotal = combo.unitPrice * combo.quantity;
+        return `<div data-ticket-status="ACTIVE" class="combo-ticket-item overflow-hidden rounded-[28px] border shadow-xl print:rounded-xl print:shadow-none border-amber-400/20 bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/30 print:border-2 print:border-black print:bg-white print:from-white print:to-white">
+  <div class="grid gap-0 md:grid-cols-[1fr_auto]">
+    <div class="p-6 sm:p-8">
+      <div class="flex flex-wrap items-center gap-2"><span class="rounded-full px-3 py-1 text-xs font-semibold uppercase tracking-wide bg-amber-400/15 text-amber-300">Combo</span><span class="rounded-full px-3 py-1 text-xs font-semibold bg-emerald-500/15 text-emerald-300">Còn hiệu lực</span></div>
+      <h3 class="mt-4 text-2xl font-bold print:text-black text-white">${escapeHtml(combo.combo.name)}</h3>
+      ${combo.combo.description ? `<p class="mt-2 text-sm text-slate-400">${escapeHtml(combo.combo.description)}</p>` : ''}
+      <div class="mt-6 grid gap-4 sm:grid-cols-3">
+        <div><p class="text-xs uppercase tracking-wide text-slate-500">Số lượng</p><p class="mt-1 text-lg font-semibold text-white">× ${combo.quantity}</p></div>
+        <div><p class="text-xs uppercase tracking-wide text-slate-500">Đơn giá</p><p class="mt-1 text-lg font-semibold text-white">${formatMoney(combo.unitPrice)}</p></div>
+        <div><p class="text-xs uppercase tracking-wide text-slate-500">Thành tiền</p><p class="mt-1 text-lg font-semibold text-amber-300">${formatMoney(lineTotal)}</p></div>
+      </div>
+      <p class="mt-5 text-xs text-slate-500">Mã đơn ${escapeHtml(booking.bookingCode)}${combo.qrCode ? ` · QR: ${escapeHtml(combo.qrCode)}` : ''}</p>
+    </div>
+    <div class="flex flex-col items-center justify-center gap-3 border-t border-white/10 bg-black/20 p-6 md:border-l md:border-t-0 md:px-8">
+      ${qrImage
+                ? `<div class="combo-qr-wrap rounded-2xl bg-white p-3 shadow-lg print:border print:border-black print:shadow-none"><div class="rounded-2xl bg-white p-3"><img src="${qrImage}" alt="Mã QR combo" width="180" height="180" class="h-[180px] w-[180px]"></div></div><p class="max-w-[140px] text-center text-xs text-slate-400 print:text-black">Quét tại quầy để nhận combo</p>`
+                : '<p class="text-sm text-slate-500">Chưa có mã QR</p>'}
+    </div>
+  </div>
+</div>`;
+    }));
+    const root = document.createElement('div');
+    root.id = 'ticket-print-root';
+    root.innerHTML = `<div id="electronic-ticket" class="space-y-8 print:space-y-0">${ticketMarkup.join('')}</div>${comboMarkup.length
+        ? `<section class="combo-print-section mt-8 space-y-5 print:mt-4"><div class="flex flex-wrap items-end justify-between gap-3"><div><p class="text-sm uppercase tracking-[0.3em] text-amber-300/80">Ưu đãi kèm vé</p><h2 class="mt-1 text-2xl font-bold text-white">Combo bắp nước</h2></div><p class="text-sm text-slate-400">Xuất trình QR combo tại quầy</p></div><div class="grid gap-5">${comboMarkup.join('')}</div></section>`
+        : ''}`;
+    const style = document.createElement('style');
+    style.id = 'ticket-print-style';
+    style.textContent = `
+@page{size:A4;margin:10mm}
+#ticket-print-root{display:none}
+@media print{
+  body>*:not(#ticket-print-root){display:none!important}
+  #ticket-print-root{display:block!important;color:#000!important;background:#fff!important}
+  #electronic-ticket{width:100%!important;max-width:none!important;margin:0!important;padding:0!important}
+  .ticket-item,.combo-ticket-item{display:block!important;width:100%!important;max-width:none!important;margin:0 0 16px!important;border:2px solid #000!important;border-radius:16px!important;box-shadow:none!important;background:#fff!important;color:#000!important;overflow:hidden!important;break-inside:avoid!important;page-break-inside:avoid!important}
+  .ticket-item[data-ticket-status="ACTIVE"]+.ticket-item[data-ticket-status="ACTIVE"],.combo-ticket-item+.combo-ticket-item{break-before:page!important;page-break-before:always!important}
+  .ticket-item *,.combo-ticket-item *{color:#000!important;border-color:#000!important;background-image:none!important}
+  .combo-ticket-item .combo-qr-wrap{border:1px solid #000!important;background:#fff!important;border-radius:12px!important;padding:8px!important}
+}`;
+    document.head.appendChild(style);
+    document.body.appendChild(root);
+    const cleanup = () => {
+        root.remove();
+        style.remove();
+        window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup, { once: true });
+    window.setTimeout(() => {
+        window.print();
+        window.setTimeout(cleanup, 1000);
+    }, 100);
 }
 export function TicketLookupForm() {
     const router = useRouter();
@@ -197,7 +357,7 @@ export function TicketLookupForm() {
         if (active.length === 1 && activeCombos.length === 0) {
             setPrinting(true);
             setMessage('Đang mở hộp thoại in...');
-            void openTicketPrintPage(booking, { seatCode: active[0].seatCode })
+            void printTicketPageMarkup(booking, { seatCode: active[0].seatCode })
                 .catch((error: unknown) => setMessage(getPrintErrorMessage(error)))
                 .finally(() => setPrinting(false));
             return;
@@ -206,7 +366,7 @@ export function TicketLookupForm() {
         if (active.length === 0 && activeCombos.length === 1) {
             setPrinting(true);
             setMessage('Đang mở hộp thoại in...');
-            void openTicketPrintPage(booking, { comboId: activeCombos[0].id })
+            void printTicketPageMarkup(booking, { comboId: activeCombos[0].id })
                 .catch((error: unknown) => setMessage(getPrintErrorMessage(error)))
                 .finally(() => setPrinting(false));
             return;
@@ -248,7 +408,7 @@ export function TicketLookupForm() {
             setMessage('Đang mở hộp thoại in...');
             const onlyOneSeat = selectedSeatCodes.length === 1 && selectedComboIds.length === 0;
             const onlyOneCombo = selectedComboIds.length === 1 && selectedSeatCodes.length === 0;
-            void openTicketPrintPage(dialogBooking, onlyOneSeat
+            void printTicketPageMarkup(dialogBooking, onlyOneSeat
                 ? { seatCode: selectedSeatCodes[0] }
                 : onlyOneCombo
                     ? { comboId: selectedComboIds[0] }
