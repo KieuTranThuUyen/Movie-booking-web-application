@@ -403,7 +403,7 @@ export default async function ElectronicTicketPage({ params, searchParams, }: Ti
     const hasActiveCombo = booking.combos.some((c) => c.status === 'ACTIVE' && c.qrCode);
     const canPrint = isAdmin &&
         booking.status === 'CONFIRMED' &&
-        booking.paymentStatus === 'PAID' &&
+        (booking.paymentStatus === 'PAID' || booking.paymentStatus === 'PARTIALLY_REFUNDED') &&
         (selectedTicket
             ? selectedTicket.status === TicketStatus.ACTIVE
             : selectedCombo

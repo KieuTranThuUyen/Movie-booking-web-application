@@ -1,8 +1,8 @@
 'use client';
 import { BookingStatus, PaymentStatus, TicketStatus, } from '@prisma/client';
-import QRCode from 'qrcode';
 import { FormEvent, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { createPortal } from 'react-dom';
 type BookingTicket = {
     id: string;
     seatCode: string;
@@ -53,14 +53,10 @@ type DialogMode = 'view' | 'print';
 function formatMoney(value: number) {
     return `${value.toLocaleString('vi-VN')} đ`;
 }
-function escapeHtml(value: string) {
-    return value.replace(/[&<>'"]/g, (character) => ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        "'": '&#39;',
-        '"': '&quot;',
-    })[character] ?? character);
+function getPrintErrorMessage(error: unknown) {
+    if (error instanceof Error && error.message === 'PRINT_WINDOW_BLOCKED')
+        return 'Trình duyệt đã chặn cửa sổ in. Hãy cho phép cửa sổ bật lên rồi thử lại.';
+    return 'Không thể mở trang in vé. Vui lòng thử lại.';
 }
 function getBookingStatusLabel(status: BookingStatus) {
     switch (status) {
@@ -110,107 +106,20 @@ function getPaymentStatusClass(status: PaymentStatus) {
             return 'border-amber-400/30 bg-amber-500/10 text-amber-200';
     }
 }
-async function printTicketPageMarkup(booking: BookingItem, options?: {
+function openTicketPrintPage(booking: BookingItem, options?: {
     seatCode?: string;
     comboId?: string;
-}) {
+}): Promise<void> {
     const params = new URLSearchParams({ print: '1' });
     if (options?.seatCode)
         params.set('seat', options.seatCode);
     if (options?.comboId)
         params.set('combo', options.comboId);
-    const response = await fetch(`/ve/${booking.id}?${params.toString()}`, {
-        credentials: 'same-origin',
-        cache: 'no-store',
-    });
-    if (!response.ok)
-        throw new Error('TICKET_PAGE_UNAVAILABLE');
-    const html = await response.text();
-    const parsed = new DOMParser().parseFromString(html, 'text/html');
-    // Lấy cả khối vé + combo (combo nằm ngoài #electronic-ticket)
-    const ticketContent = parsed.querySelector('#electronic-ticket');
-    const comboSection = parsed.querySelector('.combo-print-section');
-    if (!ticketContent && !comboSection)
-        throw new Error('TICKET_CONTENT_UNAVAILABLE');
-    const root = document.createElement('div');
-    root.id = 'ticket-print-root';
-    root.innerHTML =
-        (ticketContent?.outerHTML ?? '') + (comboSection?.outerHTML ?? '');
-    const pageStyles = Array.from(parsed.querySelectorAll('style'))
-        .map((style) => style.textContent ?? '')
-        .join('\n');
-    const style = document.createElement('style');
-    style.id = 'ticket-print-style';
-    style.textContent = `${pageStyles}
-#ticket-print-root{display:none}
-@media print{
-  body>*:not(#ticket-print-root){display:none!important}
-  #ticket-print-root{display:block!important;color:#000!important;background:#fff!important}
-  #ticket-print-root .ticket-item,
-  #ticket-print-root .combo-ticket-item{
-    page-break-inside:avoid;break-inside:avoid;
-    border:2px solid #000!important;border-radius:16px!important;
-    background:#fff!important;color:#000!important;margin-bottom:16px!important;
-  }
-  #ticket-print-root *{color:#000!important;border-color:#000!important}
-}`;
-    const ticketItems = Array.from(root.querySelectorAll('.ticket-item'));
-    const ticketsToPrint = options?.seatCode
-        ? booking.tickets.filter((ticket) => ticket.seatCode === options.seatCode)
-        : options?.comboId
-            ? []
-            : booking.tickets.filter((ticket) => ticket.status === TicketStatus.ACTIVE);
-    await Promise.all(ticketItems.map(async (item) => {
-        const ticket = ticketsToPrint.find((candidate) => item.textContent?.includes(candidate.seatCode));
-        if (!ticket)
-            return;
-        const qrValue = ticket.qrCode ?? `${booking.bookingCode}-${ticket.id}-${ticket.seatCode}`;
-        const qrImage = await QRCode.toDataURL(qrValue, { width: 220, margin: 2, color: { dark: '#000000', light: '#ffffff' } });
-        const placeholder = Array.from(item.querySelectorAll('*')).find((element) => element.textContent?.replace(/\s+/g, ' ').trim() === 'Đang tạo QR...');
-        if (placeholder) {
-            placeholder.innerHTML = `<img src="${qrImage}" alt="QR ${escapeHtml(ticket.seatCode)}" style="height:180px;width:180px" />`;
-        }
-    }));
-    // QR cho combo
-    const comboItems = Array.from(root.querySelectorAll('.combo-ticket-item'));
-    const combos = booking.combos ?? [];
-    const combosToPrint = options?.comboId
-        ? combos.filter((c) => c.id === options.comboId)
-        : options?.seatCode
-            ? []
-            : combos.filter((c) => c.status === TicketStatus.ACTIVE && c.qrCode);
-    await Promise.all(comboItems.map(async (item) => {
-        const combo = combosToPrint.find((c) => item.textContent?.includes(c.combo.name));
-        if (!combo?.qrCode)
-            return;
-        const qrImage = await QRCode.toDataURL(combo.qrCode, {
-            width: 220,
-            margin: 2,
-            color: { dark: '#000000', light: '#ffffff' },
-        });
-        const qrWrap = item.querySelector('.combo-qr-wrap');
-        if (qrWrap) {
-            qrWrap.innerHTML = `<img src="${qrImage}" alt="QR combo" style="height:180px;width:180px" />`;
-        }
-    }));
-    document.head.appendChild(style);
-    document.body.appendChild(root);
-    await Promise.all(Array.from(root.querySelectorAll<HTMLImageElement>('img')).map((image) => image.complete
-        ? Promise.resolve()
-        : new Promise<void>((resolve) => {
-            image.addEventListener('load', () => resolve(), { once: true });
-            image.addEventListener('error', () => resolve(), { once: true });
-        })));
-    const cleanup = () => {
-        root.remove();
-        style.remove();
-        window.removeEventListener('afterprint', cleanup);
-    };
-    window.addEventListener('afterprint', cleanup, { once: true });
-    window.setTimeout(() => {
-        window.print();
-        window.setTimeout(cleanup, 1000);
-    }, 100);
+    const printWindow = window.open(`/ve/${encodeURIComponent(booking.id)}?${params.toString()}`, '_blank');
+    if (!printWindow)
+        return Promise.reject(new Error('PRINT_WINDOW_BLOCKED'));
+    printWindow.opener = null;
+    return Promise.resolve();
 }
 export function TicketLookupForm() {
     const router = useRouter();
@@ -284,21 +193,21 @@ export function TicketLookupForm() {
             router.push(`/ve/${booking.id}`);
             return;
         }
-        // 1 ghế, không combo → in luôn
+        // 1 ghế, không combo → in trực tiếp
         if (active.length === 1 && activeCombos.length === 0) {
             setPrinting(true);
             setMessage('Đang mở hộp thoại in...');
-            void printTicketPageMarkup(booking, { seatCode: active[0].seatCode })
-                .catch(() => setMessage('Không thể tạo bản in vé. Vui lòng thử lại.'))
+            void openTicketPrintPage(booking, { seatCode: active[0].seatCode })
+                .catch((error: unknown) => setMessage(getPrintErrorMessage(error)))
                 .finally(() => setPrinting(false));
             return;
         }
-        // 1 combo, không ghế → in combo
+        // 1 combo, không ghế → in trực tiếp
         if (active.length === 0 && activeCombos.length === 1) {
             setPrinting(true);
             setMessage('Đang mở hộp thoại in...');
-            void printTicketPageMarkup(booking, { comboId: activeCombos[0].id })
-                .catch(() => setMessage('Không thể tạo bản in. Vui lòng thử lại.'))
+            void openTicketPrintPage(booking, { comboId: activeCombos[0].id })
+                .catch((error: unknown) => setMessage(getPrintErrorMessage(error)))
                 .finally(() => setPrinting(false));
             return;
         }
@@ -339,12 +248,12 @@ export function TicketLookupForm() {
             setMessage('Đang mở hộp thoại in...');
             const onlyOneSeat = selectedSeatCodes.length === 1 && selectedComboIds.length === 0;
             const onlyOneCombo = selectedComboIds.length === 1 && selectedSeatCodes.length === 0;
-            void printTicketPageMarkup(dialogBooking, onlyOneSeat
+            void openTicketPrintPage(dialogBooking, onlyOneSeat
                 ? { seatCode: selectedSeatCodes[0] }
                 : onlyOneCombo
                     ? { comboId: selectedComboIds[0] }
                     : undefined)
-                .catch(() => setMessage('Không thể tạo bản in vé. Vui lòng thử lại.'))
+                .catch((error: unknown) => setMessage(getPrintErrorMessage(error)))
                 .finally(() => setPrinting(false));
         }
         else {
@@ -470,7 +379,7 @@ export function TicketLookupForm() {
         })}
       </div>
 
-      {dialogBooking ? (<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="ticket-dialog-title" onClick={(e) => {
+      {dialogBooking && typeof document !== 'undefined' ? createPortal((<div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="ticket-dialog-title" onClick={(e) => {
                 if (e.target === e.currentTarget)
                     closeDialog();
             }}>
@@ -558,6 +467,6 @@ export function TicketLookupForm() {
                 : 'Chuyển sang trang vé để xem chi tiết.'}
             </p>
           </div>
-        </div>) : null}
+        </div>), document.body) : null}
     </div>);
 }

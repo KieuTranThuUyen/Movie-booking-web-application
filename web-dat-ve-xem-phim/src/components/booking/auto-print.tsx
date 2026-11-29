@@ -17,8 +17,9 @@ export function AutoPrint({ enabled }: {
         const printWhenReady = () => {
             if (cancelled)
                 return;
-            const hasQrPlaceholder = Array.from(document.querySelectorAll('#electronic-ticket *')).some((element) => element.textContent?.replace(/\s+/g, ' ').trim().includes('Đang tạo QR...'));
-            const imagesReady = Array.from(document.querySelectorAll<HTMLImageElement>('#electronic-ticket img')).every((image) => image.complete && image.naturalWidth > 0);
+            const printableContent = '#electronic-ticket *, .combo-print-section *';
+            const hasQrPlaceholder = Array.from(document.querySelectorAll(printableContent)).some((element) => element.textContent?.replace(/\s+/g, ' ').trim().includes('Đang tạo QR...'));
+            const imagesReady = Array.from(document.querySelectorAll<HTMLImageElement>('#electronic-ticket img, .combo-print-section img')).every((image) => image.complete && image.naturalWidth > 0);
             const timedOut = Date.now() - startedAt > 10000;
             if ((!hasQrPlaceholder && imagesReady) || timedOut) {
                 window.print();
