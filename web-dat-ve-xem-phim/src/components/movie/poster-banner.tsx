@@ -7,26 +7,9 @@ import type { Movie } from '@/lib/types';
 type PosterBannerProps = {
     movies: Movie[];
 };
-const PLACEHOLDER_POSTER = 'data:image/svg+xml,' +
-    encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500" viewBox="0 0 1200 500">
-      <rect fill="#0f172a" width="1200" height="500"/>
-      <text
-        x="50%"
-        y="50%"
-        fill="#94a3b8"
-        font-family="system-ui,sans-serif"
-        font-size="28"
-        text-anchor="middle"
-        dy=".3em"
-      >
-        Chưa có poster
-      </text>
-    </svg>`);
 export function PosterBanner({ movies }: PosterBannerProps) {
     const [current, setCurrent] = useState(0);
-    const bannerMovies = movies.filter((movie) =>
-        Boolean(movie.posterUrl?.trim() || movie.imageUrl?.trim())
-    );
+    const bannerMovies = movies.filter((movie) => Boolean(movie.posterUrl?.trim()));
     const total = bannerMovies.length;
     const activeIndex = total > 0 ? current % total : 0;
     const goNext = useCallback(() => {
@@ -54,11 +37,7 @@ export function PosterBanner({ movies }: PosterBannerProps) {
                 ? 'z-10 opacity-100'
                 : 'pointer-events-none z-0 opacity-0'}`}>
             {}
-            <Image src={movie.posterUrl?.trim()
-                ? movie.posterUrl
-                : movie.imageUrl?.trim()
-                    ? movie.imageUrl
-                    : PLACEHOLDER_POSTER} alt={movie.title} fill unoptimized priority={index === 0} quality={100} sizes="(max-width: 1024px) 100vw, 1024px" className="object-cover object-center"/>
+            <Image src={movie.posterUrl.trim()} alt={movie.title} fill unoptimized priority={index === 0} quality={100} sizes="(max-width: 1024px) 100vw, 1024px" className="object-cover object-center"/>
 
             {}
             <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent"/>
